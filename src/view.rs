@@ -234,7 +234,7 @@ fn card(s: &Ui, l: &Look, e: &Entry, position: usize) -> El {
             col().w_full().grow(1.0).min_h(0.0).px(8.0).child(picture)
         }
         Kind::Text | Kind::Image => col().w_full().grow(1.0).min_h(0.0).px(12.0).child(
-            text(e.preview.as_str()).font(font(12.5, 400.0).lh(17.0)).color(l.text).w_full().wrap().max_lines(8),
+            text(e.preview.as_str()).font(font(12.5, 400.0).lh(17.0)).color(l.text).w_full().wrap().wrap_anywhere().max_lines(8),
         ),
         Kind::Link => col()
             .w_full()
