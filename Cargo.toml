@@ -11,13 +11,18 @@ path = "src/main.rs"
 
 [dependencies]
 # Rune is pre-release: pin a rev of `dev` (never rewritten).
-rune = { git = "https://github.com/anomalyco/rune", rev = "b93b9effcbff974da98a27d7826a36787fcf0ff5" }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+rusqlite = { version = "0.43", features = ["bundled"] }
 blake3 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+
+[features]
+# Rune's headless tooling (--snap, --tree, --script, ...) in a release build; debug builds
+# always have it. `cargo build --release --features tooling`.
+tooling = ["rune/tooling"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -25,10 +30,19 @@ objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 block2 = "0.6"
 
-# Rune builds against its own patched wgpu-hal; a dependency's [patch] does not reach this
-# workspace, so repeat it here with the same rev as `rune` above.
+# Rune builds against its own patched copies of these crates (its `vendor/`); a dependency's
+# [patch] does not reach this workspace, so repeat Rune's list here with the same rev as `rune`
+# above. When bumping the rev, compare with the [patch.crates-io] section of Rune's Cargo.toml.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "b93b9effcbff974da98a27d7826a36787fcf0ff5" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "72250ec391bf3d2528b84f2c4616f36e9ffcf9a4" }
 
 [profile.dev]
 debug = "line-tables-only"

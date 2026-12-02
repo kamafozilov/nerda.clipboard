@@ -121,9 +121,10 @@ cargo test
 
 ### Checking the UI without a window
 
-Rune renders headlessly with sample data; nothing touches the clipboard or the history:
+Rune renders headlessly with sample data; nothing touches the clipboard or the history. A release build has this tooling only with the `tooling` feature (a debug build always has it):
 
 ```sh
+cargo build --release --features tooling
 target/release/nerda-clipboard --snap shelf.png --theme dark
 target/release/nerda-clipboard --snap search.png --scene search
 target/release/nerda-clipboard --list-scenes
