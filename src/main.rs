@@ -72,6 +72,11 @@ fn main() {
             ("images", |s| s.filter = Filter::Images),
             ("selected", |s| s.selected = 3),
             ("empty", |s| s.entries.clear()),
+            ("marked", |s| s.marked = s.entries.iter().take(4).map(|e| e.id).collect()),
+            ("confirm", |s| {
+                ui::select_all(s);
+                s.confirm = Some(ui::Confirm::Delete);
+            }),
         ],
         ..AppSpec::new("Nerda Clipboard", (1280.0, ui::WINDOW_H), || unreachable!(), view::view)
     };

@@ -4,7 +4,7 @@
 use rune::{Color, Cx, El, Family, Icon, Spring, SurfaceFit, TextStyle, col, el, icon, row, spacer, text, text_input};
 
 use crate::model::{Entry, Filter, Kind, ago, link_host};
-use crate::ui::{self, CARD_PITCH, CARD_W, MARGIN, PANEL_H, Phase, STRIP_PAD, Ui, card_key, strip_width};
+use crate::ui::{self, CARD_PITCH, CARD_W, Confirm, MARGIN, PANEL_H, Phase, STRIP_PAD, Ui, card_key, strip_width};
 
 const RADIUS: f32 = 26.0;
 const HEADER_H: f32 = 52.0;
@@ -23,6 +23,11 @@ static PIN: Icon = Icon {
     name: "nerda-pin",
     view: 24.0,
     body: r#"<path d="M9 3 H15 L14.2 9.6 L18 13.4 V15 H12.9 V21 L12 22 L11.1 21 V15 H6 V13.4 L9.8 9.6 Z" fill="currentColor"/>"#,
+};
+static MORE: Icon = Icon {
+    name: "nerda-more",
+    view: 24.0,
+    body: r#"<circle cx="5.5" cy="12" r="1.9" fill="currentColor"/><circle cx="12" cy="12" r="1.9" fill="currentColor"/><circle cx="18.5" cy="12" r="1.9" fill="currentColor"/>"#,
 };
 static FILE: Icon = Icon {
     name: "nerda-file",
@@ -47,6 +52,7 @@ struct Look {
     shadow: Color,
     accent: Color,
     warning: Color,
+    danger: Color,
 }
 
 impl Look {
@@ -69,6 +75,7 @@ impl Look {
                 shadow: black.alpha(0.42),
                 accent,
                 warning: hex("#ffb340"),
+                danger: hex("#ff453a"),
             }
         } else {
             Look {
@@ -86,6 +93,7 @@ impl Look {
                 shadow: black.alpha(0.24),
                 accent,
                 warning: hex("#b25e00"),
+                danger: hex("#ff3b30"),
             }
         }
     }
@@ -161,16 +169,31 @@ fn header(s: &Ui, l: &Look) -> El {
         );
     }
 
+    // Actions on many entries at once live behind ⋯, after the filters.
+    let more = row()
+        .key("more")
+        .role("button")
+        .label("More actions")
+        .size(26.0, 26.0)
+        .radius(13.0)
+        .center()
+        .hover(l.hover)
+        .preserve_focus_on_press(true)
+        .on_press_tx(ui::open_more_menu)
+        .child(icon(&MORE, 16.0).color(l.dim));
+
     row()
         .key("header")
         .w_full()
         .h(HEADER_H)
-        .px(18.0)
+        .pl(18.0)
+        .pr(12.0)
         .gap(10.0)
         .center_y()
         .child(icon(&SEARCH, 16.0).color(l.dim))
         .child(field)
         .child(filters)
+        .child(more)
 }
 
 fn strip(s: &Ui, l: &Look, listed: &[usize]) -> El {
@@ -210,7 +233,7 @@ fn empty(s: &Ui, l: &Look) -> El {
 }
 
 fn card(s: &Ui, l: &Look, e: &Entry, position: usize) -> El {
-    let on = position == s.selected;
+    let on = s.is_chosen(e.id, position);
     let id = e.id;
     let thumb = s.thumbs.get(&id);
 
@@ -302,6 +325,7 @@ fn card(s: &Ui, l: &Look, e: &Entry, position: usize) -> El {
         .hover(l.hover)
         .preserve_focus_on_press(true)
         .on_press_tx(move |s: &mut Ui, tx| ui::select_card(s, id, tx))
+        .on_secondary_press(move |s: &mut Ui, at, tx| ui::open_card_menu(s, id, at, tx))
         .on_double_press_tx(move |s: &mut Ui, tx| ui::paste_card(s, id, tx))
         // A card coming into view is when the pictures around it are worth loading.
         .on_visible(|s: &mut Ui, _, _| s.sync_images())
@@ -314,9 +338,62 @@ fn keycap(l: &Look, label: &str) -> El {
     row().h(18.0).px(5.0).radius(5.0).center().fill(l.keycap).child(text(label).font(font(10.5, 500.0)).color(l.dim))
 }
 
+/// A small text button for the footer's question.
+fn footer_button(l: &Look, key: &str, label: &str, keys: &str, fill: Color, ink: Color, on_press: fn(&mut Ui, &mut rune::Tx)) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(26.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .fill(fill)
+        .hover(l.hover)
+        .preserve_focus_on_press(true)
+        .on_press_tx(on_press)
+        .child(text(label).font(font(11.5, 600.0)).color(ink))
+        .child(row().h(18.0).px(5.0).radius(5.0).center().fill(ink.alpha(0.16)).child(text(keys).font(font(10.5, 500.0)).color(ink)))
+}
+
+fn plural(count: usize, one: &str) -> String {
+    if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") }
+}
+
 fn footer(s: &Ui, l: &Look, count: usize) -> El {
     let mut bar = row().key("footer").w_full().h(FOOTER_H).px(18.0).gap(14.0).center_y();
-    if let Some(notice) = &s.notice {
+    if let Some(ask) = s.confirm {
+        let question = match ask {
+            Confirm::Delete => {
+                let ids = s.chosen();
+                let pinned = s.entries.iter().filter(|e| e.pinned && ids.contains(&e.id)).count();
+                let also = match pinned {
+                    0 => String::new(),
+                    1 => ", 1 of them pinned".to_owned(),
+                    n => format!(", {n} of them pinned"),
+                };
+                format!("Delete {}{also}? This can't be undone.", plural(ids.len(), "item"))
+            }
+            Confirm::Clear => {
+                let unpinned = s.entries.iter().filter(|e| !e.pinned).count();
+                format!("Delete all {}? Pinned items stay.", plural(unpinned, "unpinned item"))
+            }
+        };
+        return bar
+            .child(text(question).key("question").font(font(11.5, 600.0)).color(l.text).truncate().grow(1.0).min_w(0.0))
+            .child(footer_button(l, "cancel", "Cancel", "esc", l.keycap, l.dim, |s, _| ui::cancel(s)))
+            .child(footer_button(l, "confirm-delete", "Delete", "↩", l.danger, Color::WHITE, ui::confirm));
+    }
+    if !s.marked.is_empty() {
+        let chosen = s.chosen().len();
+        bar = bar.child(text(format!("{chosen} selected")).key("chosen").font(font(11.5, 600.0)).color(l.accent));
+        for (keys, action) in [("⌘⌫", "Delete"), ("⌘P", "Pin"), ("⌘-click", "Add or remove"), ("esc", "Deselect")] {
+            bar = bar.child(row().gap(5.0).center_y().child(keycap(l, keys)).child(text(action).font(font(11.5, 400.0)).color(l.dim)));
+        }
+        bar = bar.child(spacer());
+    } else if let Some(notice) = &s.notice {
         bar = bar.child(text(notice.as_str()).key("notice").font(font(11.5, 500.0)).color(l.warning).truncate().grow(1.0).min_w(0.0));
     } else {
         for (keys, action) in [("↩", "Paste"), ("⇧↩", "Paste plain"), ("⌘C", "Copy"), ("⌘P", "Pin"), ("⌘⌫", "Delete"), ("⇥", "Filter"), ("esc", "Close")] {

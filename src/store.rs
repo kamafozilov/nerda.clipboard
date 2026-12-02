@@ -33,7 +33,8 @@ const THUMB_FILE_LIMIT: u64 = 40 << 20;
 pub enum Op {
     /// Put the entry back on the pasteboard, and press ⌘V when `keystroke`.
     Paste { id: i64, plain: bool, keystroke: bool },
-    Delete(i64),
+    /// Forget these entries, pinned or not, in one transaction.
+    Delete(Vec<i64>),
     Pin(i64, bool),
     /// Forget everything that isn't pinned.
     Clear,
@@ -175,7 +176,7 @@ fn apply(db: &Db, op: Op, seen: &mut isize, paused: &mut bool, sink: &impl Fn(Ev
                 }
             }
         }
-        Op::Delete(id) => db.delete(id)?,
+        Op::Delete(ids) => db.delete_all(&ids)?,
         Op::Pin(id, pinned) => db.pin(id, pinned)?,
         Op::Clear => {
             db.clear()?;
@@ -334,6 +335,24 @@ impl Db {
     fn delete(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
         let _ = std::fs::remove_file(self.thumb_path(id));
+        Ok(())
+    }
+
+    fn delete_all(&self, ids: &[i64]) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut delete = tx.prepare("DELETE FROM items WHERE id = ?1")?;
+            for id in ids {
+                delete.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        for id in ids {
+            let _ = std::fs::remove_file(self.thumb_path(*id));
+        }
+        if ids.len() > 1 {
+            self.checkpoint();
+        }
         Ok(())
     }
 
@@ -515,6 +534,19 @@ mod tests {
         assert_eq!(gone.len(), 2);
         let left: Vec<i64> = db.entries().unwrap().iter().map(|e| e.id).collect();
         assert_eq!(left, vec![ids[4], ids[3], ids[0]]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_many_drops_exactly_those_entries_and_their_payloads() {
+        let (db, dir) = temp_db("delete-many");
+        let ids: Vec<i64> = (0..5).map(|i| db.record(&text(&format!("entry {i}"))).unwrap().id).collect();
+        db.pin(ids[1], true).unwrap();
+        db.delete_all(&[ids[0], ids[1], ids[3]]).unwrap();
+        let mut left: Vec<i64> = db.entries().unwrap().iter().map(|e| e.id).collect();
+        left.sort();
+        assert_eq!(left, vec![ids[2], ids[4]], "a pinned entry goes when it is asked for by id");
+        assert!(db.reps(ids[0]).unwrap().is_empty() && db.reps(ids[3]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

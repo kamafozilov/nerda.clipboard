@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{AppHandle, DisplayTarget, Image, ImageCache, Key, KeyEvent, OverlayPlacement, SystemMaterial, TextEdit, Tx, Waker};
+use rune::{AppHandle, DisplayTarget, Image, ImageCache, Key, KeyEvent, Mods, OverlayPlacement, PopupAnchor, PopupItem, PopupMenu, Shortcut, SystemMaterial, TextEdit, Tx, Waker};
 
 use crate::config::Config;
 use crate::model::{Entry, Filter, unix_now};
@@ -51,6 +51,15 @@ pub fn mounted(offset: f32, viewport: f32, count: usize) -> Range<usize> {
     from..(first + visible + OVERSCAN).min(count)
 }
 
+/// A destructive step the footer asks about before it happens: ↩ confirms, esc cancels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Confirm {
+    /// Delete the chosen entries (more than one).
+    Delete,
+    /// Delete every unpinned entry.
+    Clear,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Hidden,
@@ -69,8 +78,14 @@ pub struct Ui {
     pub entries: Vec<Entry>,
     pub query: TextEdit,
     pub filter: Filter,
-    /// Index into [`Ui::listed`].
+    /// Index into [`Ui::listed`]: the card the keys act on.
     pub selected: usize,
+    /// Entries chosen together with ⌘A, ⌘-click or ⇧-click. Empty means the selected card
+    /// alone is chosen. Only ever holds listed entries: changing the filter or the search
+    /// clears it.
+    pub marked: HashSet<i64>,
+    /// A bulk delete waiting for ↩ in the footer.
+    pub confirm: Option<Confirm>,
     pub phase: Phase,
     /// Unix seconds when the shelf last opened: what card ages count from.
     pub now: i64,
@@ -103,6 +118,8 @@ impl Ui {
             query,
             filter: Filter::All,
             selected: 0,
+            marked: HashSet::new(),
+            confirm: None,
             phase: if demo { Phase::Shown } else { Phase::Hidden },
             now: unix_now(),
             images: None,
@@ -137,6 +154,26 @@ impl Ui {
 
     fn selected_entry(&self) -> Option<&Entry> {
         self.listed().get(self.selected).map(|&i| &self.entries[i])
+    }
+
+    /// The ids the bulk actions act on, in listed order: the marked entries, or the selected
+    /// one when nothing is marked.
+    pub fn chosen(&self) -> Vec<i64> {
+        if self.marked.is_empty() {
+            return self.selected_entry().map(|e| e.id).into_iter().collect();
+        }
+        self.listed().into_iter().map(|i| self.entries[i].id).filter(|id| self.marked.contains(id)).collect()
+    }
+
+    /// Whether the card for `id` shows as chosen.
+    pub fn is_chosen(&self, id: i64, position: usize) -> bool {
+        if self.marked.is_empty() { position == self.selected } else { self.marked.contains(&id) }
+    }
+
+    /// Drops the marks and any question the footer is asking.
+    pub fn unmark(&mut self) {
+        self.marked.clear();
+        self.confirm = None;
     }
 
     fn send(&self, op: Op) {
@@ -204,6 +241,7 @@ impl Ui {
 
     /// Back to the first card of whatever is listed, after the filter or the search changed.
     pub fn rewind(&mut self, tx: &mut Tx) {
+        self.unmark();
         self.selected = 0;
         tx.scroll_to_x("strip", 0.0);
         self.sync_images();
@@ -242,6 +280,7 @@ pub fn open(s: &mut Ui, tx: &mut Tx) {
     s.query.clear();
     s.query.focused = true;
     s.selected = 0;
+    s.unmark();
     s.scroll.set([0.0, s.scroll.get()[1]]);
     s.step = 0;
     if s.notice.is_some() && pasteboard::can_paste(false) {
@@ -295,6 +334,7 @@ pub fn poll(s: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
             s.phase = Phase::Hidden;
             s.me.hide();
             s.selected = 0;
+            s.unmark();
             s.caret_on = true;
             s.sync_images();
             false
@@ -341,8 +381,14 @@ pub fn apply(s: &mut Ui, event: Event, tx: &mut Tx) {
             s.notice = Some("Copied. Allow Nerda Clipboard in System Settings → Privacy & Security → Accessibility to paste directly.".to_owned());
         }
     }
-    // Keep the selection on the same entry while the shelf is open.
+    // Marks follow their entries; one that is gone, or no longer listed, goes too.
     let listed = s.listed();
+    let still: HashSet<i64> = listed.iter().map(|&i| s.entries[i].id).collect();
+    s.marked.retain(|id| still.contains(id));
+    if s.marked.is_empty() && s.confirm == Some(Confirm::Delete) {
+        s.confirm = None;
+    }
+    // Keep the selection on the same entry while the shelf is open.
     s.selected = match selected_id.filter(|_| s.phase == Phase::Shown) {
         Some(id) => listed.iter().position(|&i| s.entries[i].id == id).unwrap_or(0),
         None => 0,
@@ -364,28 +410,190 @@ pub fn paste_card(s: &mut Ui, id: i64, tx: &mut Tx) {
     }
 }
 
+/// A click on a card: selects it alone, or with ⌘ adds it to the marked cards or takes it
+/// out, or with ⇧ marks every card from the selected one to it.
+pub fn click_card(s: &mut Ui, id: i64, mods: Mods, tx: &mut Tx) {
+    let listed = s.listed();
+    let Some(position) = listed.iter().position(|&i| s.entries[i].id == id) else { return };
+    s.confirm = None;
+    if mods.cmd {
+        if s.marked.is_empty()
+            && let Some(&i) = listed.get(s.selected)
+        {
+            s.marked.insert(s.entries[i].id);
+        }
+        if !s.marked.remove(&id) {
+            s.marked.insert(id);
+        }
+        // One card left marked is the same as selecting it alone.
+        if s.marked.len() <= 1 {
+            let only = s.marked.drain().next().unwrap_or(id);
+            let position = listed.iter().position(|&i| s.entries[i].id == only).unwrap_or(position);
+            s.select(position, tx);
+            return;
+        }
+    } else if mods.shift && position != s.selected {
+        let (from, to) = (s.selected.min(position), s.selected.max(position));
+        s.marked = listed[from..=to].iter().map(|&i| s.entries[i].id).collect();
+    } else {
+        s.marked.clear();
+    }
+    s.select(position, tx);
+}
+
 pub fn select_card(s: &mut Ui, id: i64, tx: &mut Tx) {
-    if let Some(position) = s.listed().iter().position(|&i| s.entries[i].id == id) {
-        s.select(position, tx);
+    click_card(s, id, tx.mods(), tx);
+}
+
+/// Marks every listed card: ⌘A, or Select All in a menu.
+pub fn select_all(s: &mut Ui) {
+    let listed = s.listed();
+    s.confirm = None;
+    s.marked = if listed.len() > 1 { listed.iter().map(|&i| s.entries[i].id).collect() } else { HashSet::new() };
+}
+
+/// ⌘⌫: one chosen entry goes at once; several wait for ↩ in the footer.
+pub fn request_delete(s: &mut Ui, tx: &mut Tx) {
+    match s.chosen().len() {
+        0 => {}
+        1 => confirm(s, tx),
+        _ => s.confirm = Some(Confirm::Delete),
     }
 }
 
-fn delete_selected(s: &mut Ui, tx: &mut Tx) {
-    let Some(id) = s.selected_entry().map(|e| e.id) else { return };
-    s.send(Op::Delete(id));
-    s.entries.retain(|e| e.id != id);
-    s.thumbs.remove(&id);
-    s.select(s.selected, tx);
+/// Clear Unpinned History, from the shelf's menu: it asks first, as a bulk delete does.
+pub fn request_clear(s: &mut Ui) {
+    if s.entries.iter().any(|e| !e.pinned) {
+        s.marked.clear();
+        s.confirm = Some(Confirm::Clear);
+    }
 }
 
-fn pin_selected(s: &mut Ui) {
-    let Some(&i) = s.listed().get(s.selected) else { return };
-    let entry = &mut s.entries[i];
-    entry.pinned = !entry.pinned;
-    let (id, pinned) = (entry.id, entry.pinned);
-    s.send(Op::Pin(id, pinned));
-    // Unpinning inside the Pinned filter removes the card under the selection.
-    s.selected = s.selected.min(s.listed().len().saturating_sub(1));
+/// Does what the footer asked about, or deletes the one chosen entry when it asked nothing.
+pub fn confirm(s: &mut Ui, tx: &mut Tx) {
+    match s.confirm.take() {
+        Some(Confirm::Clear) => {
+            s.send(Op::Clear);
+            s.entries.retain(|e| e.pinned);
+            s.thumbs.retain(|id, _| s.entries.iter().any(|e| e.id == *id));
+            s.marked.clear();
+            s.rewind(tx);
+        }
+        Some(Confirm::Delete) | None => {
+            let ids = s.chosen();
+            if ids.is_empty() {
+                return;
+            }
+            // The first chosen card's place is where the selection lands afterwards.
+            let listed = s.listed();
+            let first = listed.iter().position(|&i| ids.contains(&s.entries[i].id)).unwrap_or(s.selected);
+            s.entries.retain(|e| !ids.contains(&e.id));
+            for id in &ids {
+                s.thumbs.remove(id);
+            }
+            s.send(Op::Delete(ids));
+            s.marked.clear();
+            s.select(first, tx);
+        }
+    }
+}
+
+pub fn cancel(s: &mut Ui) {
+    s.confirm = None;
+}
+
+/// ⌘P: pins the chosen entries, or unpins them when all of them are pinned already.
+fn pin_chosen(s: &mut Ui) {
+    let ids = s.chosen();
+    let pin = s.entries.iter().any(|e| ids.contains(&e.id) && !e.pinned);
+    for entry in s.entries.iter_mut().filter(|e| ids.contains(&e.id) && e.pinned != pin) {
+        entry.pinned = pin;
+        if let Some(store) = &s.store {
+            store.send(Op::Pin(entry.id, pin));
+        }
+    }
+    // Unpinning inside the Pinned filter removes cards from the list.
+    let still: HashSet<i64> = s.listed().iter().map(|&i| s.entries[i].id).collect();
+    s.marked.retain(|id| still.contains(id));
+    s.selected = s.selected.min(still.len().saturating_sub(1));
+}
+
+fn shortcut(text: &str) -> Option<Shortcut> {
+    text.parse().ok()
+}
+
+fn item(id: &str, title: impl Into<String>, symbol: &str, keys: &str) -> PopupItem {
+    let item = PopupItem::new(id, title).symbol(symbol);
+    match shortcut(keys) {
+        Some(keys) => item.key_equivalent(keys),
+        None => item,
+    }
+}
+
+/// The ⋯ button's menu: the actions that act on many entries at once.
+pub fn more_menu(s: &Ui) -> PopupMenu {
+    let listed = s.listed().len();
+    let chosen = s.chosen().len();
+    let delete = if chosen > 1 { format!("Delete {chosen} Items…") } else { "Delete".to_owned() };
+    PopupMenu::new()
+        .item(item("select-all", "Select All", "checkmark.circle", "cmd+a").enabled(listed > 1))
+        .item(item("delete", delete, "trash", "cmd+backspace").enabled(chosen > 0))
+        .separator()
+        .item(item("clear", "Clear Unpinned History…", "xmark.bin", "").enabled(s.entries.iter().any(|e| !e.pinned)))
+}
+
+/// A card's own menu, on a right-click: what the keys do to it, or to all the marked cards
+/// when it is one of them.
+pub fn card_menu(s: &Ui) -> PopupMenu {
+    let ids = s.chosen();
+    let one = ids.len() == 1;
+    let all_pinned = s.entries.iter().filter(|e| ids.contains(&e.id)).all(|e| e.pinned);
+    let count = if one { String::new() } else { format!(" {} Items", ids.len()) };
+    let pin = format!("{}{count}", if all_pinned { "Unpin" } else { "Pin" });
+    let delete = if one { "Delete".to_owned() } else { format!("Delete{count}…") };
+    PopupMenu::new()
+        .item(item("paste", "Paste", "doc.on.clipboard", "enter").enabled(one))
+        .item(item("paste-plain", "Paste as Plain Text", "textformat", "shift+enter").enabled(one))
+        .item(item("copy", "Copy", "doc.on.doc", "cmd+c").enabled(one))
+        .separator()
+        .item(item("pin", pin, if all_pinned { "pin.slash" } else { "pin" }, "cmd+p"))
+        .item(item("delete", delete, "trash", "cmd+backspace"))
+}
+
+/// Opens the ⋯ menu under its button.
+pub fn open_more_menu(s: &mut Ui, tx: &mut Tx) {
+    s.confirm = None;
+    tx.popup_menu(more_menu(s), "more", on_menu_pick);
+}
+
+/// A right-click on a card: it joins the chosen cards (or replaces them when it wasn't one),
+/// then its menu opens at the pointer.
+pub fn open_card_menu(s: &mut Ui, id: i64, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    let listed = s.listed();
+    let Some(position) = listed.iter().position(|&i| s.entries[i].id == id) else { return };
+    s.confirm = None;
+    if !s.marked.contains(&id) {
+        s.marked.clear();
+    }
+    s.select(position, tx);
+    tx.popup_menu(card_menu(s), at.into(), on_menu_pick);
+}
+
+/// What either menu's pick does. A pick that lands after the shelf went away is dropped.
+pub fn on_menu_pick(s: &mut Ui, picked: Option<&str>, tx: &mut Tx) {
+    if s.phase != Phase::Shown {
+        return;
+    }
+    match picked {
+        Some("select-all") => select_all(s),
+        Some("delete") => request_delete(s, tx),
+        Some("clear") => request_clear(s),
+        Some("paste") => activate(s, s.selected, false, true, tx),
+        Some("paste-plain") => activate(s, s.selected, true, true, tx),
+        Some("copy") => activate(s, s.selected, false, false, tx),
+        Some("pin") => pin_chosen(s),
+        _ => {}
+    }
 }
 
 pub fn set_filter(s: &mut Ui, filter: Filter, tx: &mut Tx) {
@@ -408,16 +616,36 @@ pub fn clear_history(s: &mut Ui) {
 /// selected one. Anything not taken types into the search.
 pub fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.hold_caret(tx);
+    // While the footer asks, ↩ answers yes and esc no; any other key drops the question.
+    if s.confirm.is_some() {
+        match ev.key {
+            Key::Enter => {
+                confirm(s, tx);
+                return true;
+            }
+            Key::Escape => {
+                cancel(s);
+                return true;
+            }
+            _ => s.confirm = None,
+        }
+    }
     let count = s.listed().len();
     let last = count.saturating_sub(1);
+    // Moving the selection leaves the marks behind.
+    let go = |s: &mut Ui, position: usize, tx: &mut Tx| {
+        s.marked.clear();
+        s.select(position, tx);
+    };
     match &ev.key {
-        Key::Left if ev.mods.cmd => s.select(0, tx),
-        Key::Right if ev.mods.cmd => s.select(last, tx),
-        Key::Left => s.select(s.selected.saturating_sub(1), tx),
-        Key::Right => s.select(s.selected + 1, tx),
-        Key::Home => s.select(0, tx),
-        Key::End => s.select(last, tx),
+        Key::Left if ev.mods.cmd => go(s, 0, tx),
+        Key::Right if ev.mods.cmd => go(s, last, tx),
+        Key::Left => go(s, s.selected.saturating_sub(1), tx),
+        Key::Right => go(s, s.selected + 1, tx),
+        Key::Home => go(s, 0, tx),
+        Key::End => go(s, last, tx),
         Key::Enter => activate(s, s.selected, ev.mods.shift || ev.mods.alt, true, tx),
+        Key::Escape if !s.marked.is_empty() => s.marked.clear(),
         Key::Escape if !s.query.text.is_empty() => {
             s.query.clear();
             s.rewind(tx);
@@ -427,10 +655,12 @@ pub fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let filter = s.filter.step(if ev.mods.shift { -1 } else { 1 });
             set_filter(s, filter, tx);
         }
-        Key::Backspace if ev.mods.cmd => delete_selected(s, tx),
-        Key::Delete => delete_selected(s, tx),
+        Key::Backspace if ev.mods.cmd => request_delete(s, tx),
+        Key::Delete => request_delete(s, tx),
+        // The shelf's list, not the search field, is what ⌘A selects.
+        Key::Command('a') => select_all(s),
         Key::Command('c') => activate(s, s.selected, false, false, tx),
-        Key::Command('p') => pin_selected(s),
+        Key::Command('p') => pin_chosen(s),
         Key::Command('q') => tx.quit(),
         Key::Command(c @ '1'..='9') => {
             let position = (*c as u8 - b'1') as usize;
@@ -529,6 +759,182 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.entries.len(), before);
         assert_eq!(rt.state.entries[0].id, id);
+    }
+
+    const CMD: Mods = Mods { cmd: true, shift: false, ctrl: false, alt: false, logo: false };
+    const SHIFT: Mods = Mods { cmd: false, shift: true, ctrl: false, alt: false, logo: false };
+
+    fn click(rt: &mut Runtime<Ui>, id: i64, mods: Mods) {
+        rt.update(move |s, tx| click_card(s, id, mods, tx));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn listed_ids(rt: &Runtime<Ui>) -> Vec<i64> {
+        rt.state.listed().iter().map(|&i| rt.state.entries[i].id).collect()
+    }
+
+    #[test]
+    fn cmd_a_marks_every_listed_card_and_a_bulk_delete_asks_before_it_happens() {
+        let mut rt = runtime();
+        let all = rt.state.entries.len();
+        key(&mut rt, Key::Command('a'), CMD);
+        assert_eq!(rt.state.marked.len(), all);
+        assert_eq!(rt.state.query.text, "", "⌘A selects cards, not the search text");
+        key(&mut rt, Key::Backspace, CMD);
+        assert_eq!(rt.state.confirm, Some(Confirm::Delete));
+        assert_eq!(rt.state.entries.len(), all, "nothing goes before ↩");
+        assert!(rt.find("confirm-delete").is_some(), "the footer shows the question");
+        key(&mut rt, Key::Enter, Mods::default());
+        assert!(rt.state.entries.is_empty());
+        assert_eq!(rt.state.phase, Phase::Shown, "↩ answered the question; it did not paste");
+        assert!(rt.state.marked.is_empty() && rt.state.confirm.is_none());
+    }
+
+    #[test]
+    fn escape_drops_the_question_then_the_marks_then_the_search() {
+        let mut rt = runtime();
+        key(&mut rt, Key::Text("a".into()), Mods::default());
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Delete, Mods::default());
+        let before = rt.state.entries.len();
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.confirm.is_none() && !rt.state.marked.is_empty());
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.marked.is_empty());
+        assert_eq!(rt.state.query.text, "a");
+        assert_eq!(rt.state.entries.len(), before);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert_eq!(rt.state.query.text, "");
+        assert_eq!(rt.state.phase, Phase::Shown);
+    }
+
+    #[test]
+    fn a_bulk_delete_never_reaches_cards_the_filter_hides() {
+        let mut rt = runtime();
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Tab, Mods::default());
+        assert!(rt.state.marked.is_empty(), "switching the filter drops the marks");
+        rt.update(|s, tx| set_filter(s, Filter::Links, tx));
+        rt.frame(1.0 / 60.0);
+        let links = listed_ids(&rt);
+        assert!(links.len() > 1);
+        let others = rt.state.entries.len() - links.len();
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Backspace, CMD);
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.entries.len(), others);
+        assert!(rt.state.entries.iter().all(|e| !links.contains(&e.id)));
+    }
+
+    #[test]
+    fn moving_with_the_arrows_leaves_the_marks_behind() {
+        let mut rt = runtime();
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Right, Mods::default());
+        assert!(rt.state.marked.is_empty());
+        assert_eq!(rt.state.chosen().len(), 1);
+    }
+
+    #[test]
+    fn cmd_click_toggles_cards_and_shift_click_marks_a_range() {
+        let mut rt = runtime();
+        let ids = listed_ids(&rt);
+        click(&mut rt, ids[2], CMD);
+        assert_eq!(rt.state.chosen(), vec![ids[0], ids[2]], "⌘-click adds to the selected card");
+        click(&mut rt, ids[0], CMD);
+        assert!(rt.state.marked.is_empty() && rt.state.chosen() == vec![ids[2]], "and takes cards out again");
+        click(&mut rt, ids[5], SHIFT);
+        assert_eq!(rt.state.chosen(), ids[2..=5].to_vec());
+        click(&mut rt, ids[1], Mods::default());
+        assert_eq!(rt.state.chosen(), vec![ids[1]], "a plain click selects one card again");
+    }
+
+    #[test]
+    fn pinning_many_pins_them_all_unless_all_are_pinned() {
+        let mut rt = runtime();
+        let ids = listed_ids(&rt);
+        click(&mut rt, ids[3], SHIFT);
+        key(&mut rt, Key::Command('p'), CMD);
+        let pinned = |rt: &Runtime<Ui>, id: i64| rt.state.entries.iter().find(|e| e.id == id).unwrap().pinned;
+        assert!(ids[..=3].iter().all(|&id| pinned(&rt, id)));
+        key(&mut rt, Key::Command('p'), CMD);
+        assert!(ids[..=3].iter().all(|&id| !pinned(&rt, id)));
+    }
+
+    #[test]
+    fn the_more_button_opens_a_menu_whose_picks_act_on_the_shelf() {
+        let mut rt = runtime();
+        let (x, y) = rt.find("more").expect("the ⋯ button is in the header");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let menu = rt.popup_menu().expect("a menu opened").clone();
+        let ids: Vec<&str> = menu.entries().iter().filter_map(|e| match e { rune::PopupEntry::Item(i) => Some(i.id()), _ => None }).collect();
+        assert_eq!(ids, ["select-all", "delete", "clear"]);
+        rt.resolve_popup(Some("select-all")).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.marked.len(), rt.state.entries.len());
+    }
+
+    #[test]
+    fn clearing_from_the_shelf_asks_first_and_keeps_pinned_entries() {
+        let mut rt = runtime();
+        let pinned: Vec<i64> = rt.state.entries.iter().filter(|e| e.pinned).map(|e| e.id).collect();
+        assert!(!pinned.is_empty());
+        rt.update(|s, tx| on_menu_pick(s, Some("clear"), tx));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.confirm, Some(Confirm::Clear));
+        key(&mut rt, Key::Enter, Mods::default());
+        let left: Vec<i64> = rt.state.entries.iter().map(|e| e.id).collect();
+        assert_eq!(left, pinned);
+    }
+
+    #[test]
+    fn a_menu_pick_after_the_shelf_closed_does_nothing() {
+        let mut rt = runtime();
+        rt.update(close);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| on_menu_pick(s, Some("clear"), tx));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.confirm.is_none());
+    }
+
+    #[test]
+    fn a_right_click_on_an_unmarked_card_chooses_it_alone() {
+        let mut rt = runtime();
+        let ids = listed_ids(&rt);
+        key(&mut rt, Key::Command('a'), CMD);
+        let id = ids[0];
+        rt.update(move |s, tx| open_card_menu(s, id, (10.0, 10.0), tx));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.chosen().len(), ids.len(), "a marked card keeps the marks");
+        rt.resolve_popup(None).unwrap();
+        key(&mut rt, Key::Escape, Mods::default());
+        let id = ids[4];
+        rt.update(move |s, tx| open_card_menu(s, id, (10.0, 10.0), tx));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.chosen(), vec![ids[4]]);
+        assert!(rt.popup_menu().is_some());
+    }
+
+    #[test]
+    fn a_right_click_on_a_card_opens_its_menu_and_the_keys_still_work() {
+        let mut rt = runtime();
+        let ids = listed_ids(&rt);
+        let (x, y) = rt.find(&card_key(ids[2])).expect("the third card is built");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.selected, 2, "the right-clicked card is selected");
+        let menu = rt.popup_menu().expect("the card's menu opened").clone();
+        let items: Vec<&str> = menu.entries().iter().filter_map(|e| match e { rune::PopupEntry::Item(i) => Some(i.id()), _ => None }).collect();
+        assert_eq!(items, ["paste", "paste-plain", "copy", "pin", "delete"]);
+        rt.resolve_popup(None).unwrap();
+        rt.frame(1.0 / 60.0);
+        key(&mut rt, Key::Right, Mods::default());
+        assert_eq!(rt.state.selected, 3, "the keys still reach the shelf after the menu");
+        key(&mut rt, Key::Text("x".into()), Mods::default());
+        assert_eq!(rt.state.query.text, "x", "and typing still searches");
     }
 
     /// Not a check: prints what one caret blink costs. `cargo test --release -- --ignored --nocapture blink_cost`

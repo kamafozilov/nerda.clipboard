@@ -79,12 +79,14 @@ Never recorded: copies that password managers mark as private (the [nspasteboard
 | ⇧↩ | Paste it as plain text |
 | ⌘1 … ⌘9 | Paste the first nine entries directly |
 | ⌘C | Copy the entry without pasting |
-| ⌘P | Pin or unpin (pinned entries are never trimmed) |
-| ⌘⌫ | Delete the entry |
+| ⌘A | Select every card the filter and search show |
+| ⌘-click, ⇧-click | Add a card to the selection or take it out, select a range |
+| ⌘P | Pin or unpin the selection (pinned entries are never trimmed) |
+| ⌘⌫ | Delete the selection; more than one entry asks first, ↩ deletes |
 | ⇥ / ⇧⇥ | Switch filter: All, Text, Links, Images, Files, Pinned |
-| esc | Clear the search, then close |
+| esc | Cancel a question, then deselect, then clear the search, then close |
 
-A click selects a card and a double click pastes it.
+A click selects a card and a double click pastes it. A right-click opens the card's menu. The ⋯ button beside the filters holds Select All, Delete and Clear Unpinned History.
 
 ## Settings
 
