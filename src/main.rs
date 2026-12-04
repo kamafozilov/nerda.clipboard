@@ -21,6 +21,7 @@ mod status_item;
 mod store;
 mod ui;
 mod view;
+mod watch;
 
 use rune::{App, AppSpec, RunOptions, WindowOptions, WindowSpec};
 
