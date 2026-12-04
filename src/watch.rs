@@ -176,13 +176,16 @@ mod tests {
     #[test]
     fn a_change_that_never_brings_anything_is_given_up() {
         for (blank, limit) in [(false, EMPTY_WAIT), (true, BLANK_WAIT)] {
-            let found = || if blank { Read::Blank } else { Read::Empty };
-            let mut w = watch();
             let limit = limit.as_millis() as u64;
-            w.look(2, ms(0), found);
-            w.look(2, ms(limit), found);
-            assert!(w.look(2, ms(limit + 1), found).is_none());
-            assert!(w.look(2, ms(limit + 200), not_read).is_none(), "given up after {limit} ms");
+            let arriving = |arrives: u64| {
+                move |now: u64| match now {
+                    _ if now >= arrives => copy(),
+                    _ if blank => Read::Blank,
+                    _ => Read::Empty,
+                }
+            };
+            assert!(recorded_at(&mut watch(), arriving(limit - 100)).is_some(), "a copy arriving just before {limit} ms is recorded");
+            assert_eq!(recorded_at(&mut watch(), arriving(limit + 300)), None, "a change is given up after {limit} ms");
         }
     }
 

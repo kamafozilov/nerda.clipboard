@@ -763,9 +763,7 @@ mod tests {
     #[test]
     fn typing_searches_and_escape_clears_before_it_closes() {
         let mut rt = runtime();
-        for c in "rune".chars() {
-            key(&mut rt, Key::Text(c.to_string()), Mods::default());
-        }
+        search(&mut rt, "rune");
         assert_eq!(rt.state.query.text, "rune");
         let listed = rt.state.listed();
         assert!(!listed.is_empty() && listed.len() < rt.state.entries.len());
@@ -830,7 +828,7 @@ mod tests {
             ("⌥↩", Box::new(|rt| key(rt, Key::Enter, Mods { alt: true, ..Mods::default() })), paste(1, true, true)),
             ("⌘C", Box::new(|rt| key(rt, Key::Command('c'), CMD)), paste(1, false, false)),
             ("⌘3", Box::new(|rt| key(rt, Key::Command('3'), CMD)), paste(7, false, true)),
-            ("a double-click", Box::new(|rt| {
+            ("the card's double-click handler", Box::new(|rt| {
                 rt.update(|s, tx| paste_card(s, 9, tx));
                 rt.frame(1.0 / 60.0);
             }), paste(9, false, true)),
