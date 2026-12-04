@@ -22,6 +22,7 @@ const PASTE_DELAY: Duration = Duration::from_millis(240);
 const THUMB_SIDE: u32 = 640;
 const THUMB_FILE_LIMIT: u64 = 40 << 20;
 
+#[derive(Debug, PartialEq)]
 pub enum Op {
     /// Put the entry back on the pasteboard, and press ⌘V when `keystroke`.
     Paste { id: i64, plain: bool, keystroke: bool },
@@ -51,6 +52,15 @@ pub struct Store(Sender<Op>);
 impl Store {
     pub fn send(&self, op: Op) {
         let _ = self.0.send(op);
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// A store with no history thread: what is sent to it arrives on the receiver.
+    pub fn recording() -> (Store, mpsc::Receiver<Op>) {
+        let (tx, rx) = mpsc::channel();
+        (Store(tx), rx)
     }
 }
 
