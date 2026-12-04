@@ -116,7 +116,7 @@ You need a Mac with Apple silicon, Xcode's command line tools and [Rust](https:/
 scripts/bundle.sh --install     # builds, signs, installs /Applications/Nerda Clipboard.app and starts it
 scripts/release.sh              # packs dist/NerdaClipboard.dmg
 cargo run --release             # or run the bare binary
-cargo test
+cargo test                      # must pass before every commit; see docs/TESTING.md
 ```
 
 `scripts/bundle.sh` signs with a self-signed certificate, "Nerda Clipboard Local Signing", which it makes in your login keychain the first time. It is the same for every build, and that matters: macOS ties the Accessibility permission to the signature, so an ad hoc signed build would have to be allowed again after every rebuild. Set `SIGN_IDENTITY` to sign with a certificate of your own.
@@ -134,7 +134,7 @@ target/release/nerda-clipboard --list-scenes
 
 ### Measuring
 
-`src/bench.rs` holds measurements rather than checks: what recording each kind of copy costs, what a thumbnail costs to show, and how the history file, launch and the shelf's frames scale from 100 to 5,000 entries.
+`src/bench.rs` holds measurements rather than checks: what recording each kind of copy costs, what a thumbnail costs to show, what the search caret's blink costs, and how the history file, launch and the shelf's frames scale from 100 to 5,000 entries.
 
 ```sh
 cargo test --release -- --ignored --nocapture --test-threads 1 bench::
@@ -148,10 +148,11 @@ A frame costs the same at 100 entries as at 5,000: about 0.2 to 0.5 ms of CPU fo
 - `src/ui.rs`: state, keys, show and hide
 - `src/view.rs`: the panel and its cards
 - `src/store.rs`: the history thread (SQLite, thumbnails, clipboard polling)
+- `src/watch.rs`: when the history thread reads the clipboard and which copies it records
 - `src/pasteboard.rs`: `NSPasteboard`, the frontmost app, the ⌘V keystroke
 - `src/status_item.rs`: the menu bar icon
 - `src/alloc.rs`: the allocator that returns large blocks to the system when freed
-- `src/model.rs`, `src/config.rs`, `src/demo.rs`: entries, settings, sample data
+- `src/model.rs`, `src/config.rs`, `src/demo.rs`: entries, settings, sample data for screenshots
 - `src/bench.rs`: measurements
 
 ## Licence
