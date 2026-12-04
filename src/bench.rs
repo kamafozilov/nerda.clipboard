@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 use crate::config::Config;
 use crate::model::{Kind, classify_text};
@@ -278,6 +278,36 @@ fn copy_dir(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap().flatten() {
         let target = to.join(entry.file_name());
         if entry.path().is_dir() { copy_dir(&entry.path(), &target) } else { std::fs::copy(entry.path(), target).map(|_| ()).unwrap() }
+    }
+}
+
+/// What the search caret's blink costs while the shelf shows. An instant blink should draw one
+/// or two frames however long the history is; a change that animates (the selection) draws many.
+#[test]
+#[ignore]
+fn caret_blink() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    println!("\n| Entries | Frames, instant blink | Frames, plain blink | Frames, selection change | Blink frame | Plain frame |");
+    println!("| --- | --- | --- | --- | --- | --- |");
+    for count in [13usize, 100, 500] {
+        let db = Db::open(&bench_dir(&format!("caret-{count}"))).unwrap();
+        for i in 0..count {
+            db.record(&text_capture(format!("{} #{i}", prose(&mut rng, 160)))).unwrap();
+        }
+        let mut rt = runtime(db.entries().unwrap());
+        rt.frame(0.0);
+        while rt.frame(1.0 / 120.0) {}
+        let frames = |rt: &mut Runtime<Ui>, change: fn(&mut Ui, &mut Tx)| {
+            rt.update(change);
+            (1..200).find(|_| !rt.frame(1.0 / 120.0)).unwrap_or(200)
+        };
+        let plain = frames(&mut rt, |s, _| s.caret_on = !s.caret_on);
+        let instant = frames(&mut rt, ui::blink);
+        let animated = frames(&mut rt, |s, _| s.selected = 2);
+        while rt.frame(1.0 / 120.0) {}
+        let blink = median((0..200).map(|_| { let start = Instant::now(); rt.update(ui::blink); rt.frame(1.0 / 60.0); ms(start) }).collect());
+        let idle = median((0..200).map(|_| { let start = Instant::now(); rt.frame(1.0 / 60.0); ms(start) }).collect());
+        println!("| {count} | {instant} | {plain} | {animated} | {blink:.3} ms | {idle:.3} ms |");
     }
 }
 

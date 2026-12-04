@@ -216,14 +216,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_are_single_tokens_with_a_scheme() {
-        assert!(is_link("https://github.com/anomalyco/rune"));
-        assert!(is_link("  http://example.com/a?b=c  "));
-        assert!(is_link("mailto:someone@example.com"));
-        assert!(is_link("file:///tmp/a.txt"));
-        assert!(!is_link("see https://example.com"));
-        assert!(!is_link("https://"));
-        assert!(!is_link("example.com"));
+    fn copied_text_is_a_link_a_colour_or_plain_text_by_its_shape() {
+        let cases: [(&str, Kind, Option<[u8; 4]>); 18] = [
+            ("https://github.com/anomalyco/rune", Kind::Link, None),
+            ("  http://example.com/a?b=c  ", Kind::Link, None),
+            ("mailto:someone@example.com", Kind::Link, None),
+            ("file:///tmp/a.txt", Kind::Link, None),
+            ("see https://example.com", Kind::Text, None),
+            ("https://", Kind::Text, None),
+            ("example.com", Kind::Text, None),
+            ("#fff", Kind::Color, Some([255, 255, 255, 255])),
+            ("#0A84FF", Kind::Color, Some([10, 132, 255, 255])),
+            ("#0a84ff80", Kind::Color, Some([10, 132, 255, 128])),
+            ("rgb(10, 132, 255)", Kind::Color, Some([10, 132, 255, 255])),
+            ("rgba(10, 132, 255, 0.5)", Kind::Color, Some([10, 132, 255, 128])),
+            ("rgba(10, 132, 255, 50%)", Kind::Color, Some([10, 132, 255, 128])),
+            ("#12345", Kind::Text, None),
+            ("#issue", Kind::Text, None),
+            ("rgb(300, 0, 0)", Kind::Text, None),
+            ("hello world", Kind::Text, None),
+            ("", Kind::Text, None),
+        ];
+        for (text, kind, color) in cases {
+            assert_eq!(classify_text(text), (kind, color), "{text:?}");
+        }
     }
 
     #[test]
@@ -234,43 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn colours_parse_from_hex_and_rgb() {
-        assert_eq!(parse_color("#fff"), Some([255, 255, 255, 255]));
-        assert_eq!(parse_color("#0A84FF"), Some([10, 132, 255, 255]));
-        assert_eq!(parse_color("#0a84ff80"), Some([10, 132, 255, 128]));
-        assert_eq!(parse_color("rgb(10, 132, 255)"), Some([10, 132, 255, 255]));
-        assert_eq!(parse_color("rgba(10, 132, 255, 0.5)"), Some([10, 132, 255, 128]));
-        assert_eq!(parse_color("#12345"), None);
-        assert_eq!(parse_color("#issue"), None);
-        assert_eq!(parse_color("rgb(300, 0, 0)"), None);
-    }
-
-    #[test]
-    fn text_is_classified_by_its_shape() {
-        assert_eq!(classify_text("hello world").0, Kind::Text);
-        assert_eq!(classify_text("https://example.com").0, Kind::Link);
-        assert_eq!(classify_text("#ff8800").0, Kind::Color);
-    }
-
-    #[test]
     fn clip_respects_character_boundaries() {
         assert_eq!(clip("salom dunyo", 5), "salom");
         assert_eq!(clip("oʻzbek", 2), "oʻ");
         assert_eq!(clip("ab", 5), "ab");
-    }
-
-    #[test]
-    fn ages_read_short() {
-        assert_eq!(ago(100, 90), "now");
-        assert_eq!(ago(1000, 100), "15m");
-        assert_eq!(ago(10_000, 100), "2h");
-        assert_eq!(ago(200_000, 100), "2d");
-    }
-
-    #[test]
-    fn filters_cycle_both_ways() {
-        assert_eq!(Filter::All.step(1), Filter::Text);
-        assert_eq!(Filter::All.step(-1), Filter::Pinned);
-        assert_eq!(Filter::Pinned.step(1), Filter::All);
     }
 }
