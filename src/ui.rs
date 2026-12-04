@@ -678,6 +678,7 @@ mod tests {
     use super::*;
     use crate::model::Kind;
     use rune::{Env, Mods, Runtime};
+    use std::sync::mpsc::Receiver;
 
     fn entry(id: i64, kind: Kind, preview: &str, app: &str) -> Entry {
         Entry {
@@ -713,15 +714,31 @@ mod tests {
         list
     }
 
-    /// The shelf open on [`history`], as the app runs it: not a headless sample render.
-    fn runtime() -> Runtime<Ui> {
+    /// The shelf open on [`history`], as the app runs it (not a headless sample render), and
+    /// what it sends to the history.
+    fn recording() -> (Runtime<Ui>, Receiver<Op>) {
         let app = rune::App::new(rune::AppSpec::new("test", (1280.0, WINDOW_H), || unreachable!(), crate::view::view));
-        let mut ui = Ui::new(app.handle(), None, &Config::default(), false);
+        let (store, ops) = Store::recording();
+        let mut ui = Ui::new(app.handle(), Some(store), &Config::default(), false);
         ui.entries = history();
         let mut rt = Runtime::new(ui, crate::view::view, (1280.0, WINDOW_H), Env { system_dark: true, scale: 2.0 });
         rt.update(open);
         rt.frame(0.0);
-        rt
+        (rt, ops)
+    }
+
+    fn runtime() -> Runtime<Ui> {
+        recording().0
+    }
+
+    fn sent(ops: &Receiver<Op>) -> Vec<Op> {
+        ops.try_iter().collect()
+    }
+
+    fn search(rt: &mut Runtime<Ui>, text: &str) {
+        for c in text.chars() {
+            key(rt, Key::Text(c.to_string()), Mods::default());
+        }
     }
 
     fn key(rt: &mut Runtime<Ui>, key: Key, mods: Mods) {
@@ -746,9 +763,7 @@ mod tests {
     #[test]
     fn typing_searches_and_escape_clears_before_it_closes() {
         let mut rt = runtime();
-        for c in "rune".chars() {
-            key(&mut rt, Key::Text(c.to_string()), Mods::default());
-        }
+        search(&mut rt, "rune");
         assert_eq!(rt.state.query.text, "rune");
         let listed = rt.state.listed();
         assert!(!listed.is_empty() && listed.len() < rt.state.entries.len());
@@ -777,16 +792,71 @@ mod tests {
 
     #[test]
     fn pinning_and_deleting_act_on_the_selected_card() {
-        let mut rt = runtime();
+        let (mut rt, ops) = recording();
         key(&mut rt, Key::Right, Mods::default());
-        let id = rt.state.selected_entry().unwrap().id;
-        let was_pinned = rt.state.selected_entry().unwrap().pinned;
-        key(&mut rt, Key::Command('p'), Mods { cmd: true, ..Mods::default() });
-        assert_eq!(rt.state.entries.iter().find(|e| e.id == id).unwrap().pinned, !was_pinned);
-        let before = rt.state.entries.len();
+        key(&mut rt, Key::Command('p'), CMD);
+        assert!(rt.state.entries.iter().find(|e| e.id == 2).unwrap().pinned);
         key(&mut rt, Key::Delete, Mods::default());
-        assert_eq!(rt.state.entries.len(), before - 1);
-        assert!(rt.state.entries.iter().all(|e| e.id != id));
+        assert!(rt.state.entries.iter().all(|e| e.id != 2));
+        assert_eq!(sent(&ops), vec![Op::Pin(2, true), Op::Delete(vec![2])]);
+    }
+
+    #[test]
+    fn enter_pastes_the_selected_card_of_what_the_search_and_filter_list() {
+        let (mut rt, ops) = recording();
+        search(&mut rt, "rune");
+        rt.update(|s, tx| set_filter(s, Filter::Links, tx));
+        rt.frame(1.0 / 60.0);
+        key(&mut rt, Key::Right, Mods::default());
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(sent(&ops), vec![Op::Paste { id: 7, plain: false, keystroke: true }], "the second listed link, not the second entry");
+        assert!(matches!(rt.state.phase, Phase::Closing { .. }));
+    }
+
+    #[test]
+    fn each_way_of_pasting_sends_the_entry_and_the_form_it_asked_for() {
+        let paste = |id, plain, keystroke| Op::Paste { id, plain, keystroke };
+        let open_menu_and_pick = |rt: &mut Runtime<Ui>, id: i64, pick: &'static str| {
+            rt.update(move |s, tx| open_card_menu(s, id, (10.0, 10.0), tx));
+            rt.frame(1.0 / 60.0);
+            rt.resolve_popup(Some(pick)).unwrap();
+            rt.frame(1.0 / 60.0);
+        };
+        // After a search for "rune", the shelf lists entries 1, 2, 7 and 9.
+        let cases: [(&str, Box<dyn Fn(&mut Runtime<Ui>)>, Op); 7] = [
+            ("⇧↩", Box::new(|rt| key(rt, Key::Enter, SHIFT)), paste(1, true, true)),
+            ("⌥↩", Box::new(|rt| key(rt, Key::Enter, Mods { alt: true, ..Mods::default() })), paste(1, true, true)),
+            ("⌘C", Box::new(|rt| key(rt, Key::Command('c'), CMD)), paste(1, false, false)),
+            ("⌘3", Box::new(|rt| key(rt, Key::Command('3'), CMD)), paste(7, false, true)),
+            ("the card's double-click handler", Box::new(|rt| {
+                rt.update(|s, tx| paste_card(s, 9, tx));
+                rt.frame(1.0 / 60.0);
+            }), paste(9, false, true)),
+            ("Paste as Plain Text", Box::new(move |rt| open_menu_and_pick(rt, 9, "paste-plain")), paste(9, true, true)),
+            ("Copy", Box::new(move |rt| open_menu_and_pick(rt, 2, "copy")), paste(2, false, false)),
+        ];
+        for (how, act, expected) in cases {
+            let (mut rt, ops) = recording();
+            search(&mut rt, "rune");
+            act(&mut rt);
+            assert_eq!(sent(&ops), vec![expected], "{how}");
+        }
+    }
+
+    #[test]
+    fn a_number_past_the_listed_cards_pastes_nothing() {
+        let (mut rt, ops) = recording();
+        search(&mut rt, "rune");
+        key(&mut rt, Key::Command('5'), CMD);
+        assert!(sent(&ops).is_empty());
+        assert_eq!(rt.state.phase, Phase::Shown);
+    }
+
+    #[test]
+    fn losing_focus_puts_the_shelf_away() {
+        let mut rt = runtime();
+        rt.update(|s, tx| on_focus(s, false, tx));
+        assert!(matches!(rt.state.phase, Phase::Closing { .. }));
     }
 
     #[test]
@@ -855,7 +925,7 @@ mod tests {
 
     #[test]
     fn a_bulk_delete_never_reaches_cards_the_filter_hides() {
-        let mut rt = runtime();
+        let (mut rt, ops) = recording();
         key(&mut rt, Key::Command('a'), CMD);
         key(&mut rt, Key::Tab, Mods::default());
         assert!(rt.state.marked.is_empty(), "switching the filter drops the marks");
@@ -869,6 +939,7 @@ mod tests {
         key(&mut rt, Key::Enter, Mods::default());
         assert_eq!(rt.state.entries.len(), others);
         assert!(rt.state.entries.iter().all(|e| !links.contains(&e.id)));
+        assert_eq!(sent(&ops), vec![Op::Delete(vec![2, 7])], "only the listed links reach the history");
     }
 
     #[test]
@@ -922,15 +993,15 @@ mod tests {
 
     #[test]
     fn clearing_from_the_shelf_asks_first_and_keeps_pinned_entries() {
-        let mut rt = runtime();
-        let pinned: Vec<i64> = rt.state.entries.iter().filter(|e| e.pinned).map(|e| e.id).collect();
-        assert!(!pinned.is_empty());
+        let (mut rt, ops) = recording();
         rt.update(|s, tx| on_menu_pick(s, Some("clear"), tx));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.confirm, Some(Confirm::Clear));
+        assert!(sent(&ops).is_empty(), "nothing is cleared before ↩");
         key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(sent(&ops), vec![Op::Clear]);
         let left: Vec<i64> = rt.state.entries.iter().map(|e| e.id).collect();
-        assert_eq!(left, pinned);
+        assert_eq!(left, vec![5]);
     }
 
     #[test]
