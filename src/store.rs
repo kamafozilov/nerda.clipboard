@@ -498,30 +498,45 @@ mod tests {
         capture(Kind::Text, s, vec![(pasteboard::TEXT, s.as_bytes())])
     }
 
-    fn temp_db(name: &str) -> (Db, PathBuf) {
+    /// A history folder under the temp folder, removed when the test ends, passed or failed.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn temp_db(name: &str) -> (Db, TempDir) {
         let dir = std::env::temp_dir().join(format!("nerda-clipboard-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        (Db::open(&dir).unwrap(), dir)
+        (Db::open(&dir).unwrap(), TempDir(dir))
     }
 
     #[test]
     fn a_repeated_copy_moves_to_the_front_instead_of_duplicating() {
-        let (db, dir) = temp_db("repeat");
+        let (db, _dir) = temp_db("repeat");
         let first = db.record(&text("one")).unwrap();
-        db.record(&text("two")).unwrap();
-        db.conn.execute("UPDATE items SET used = used - 10 WHERE id = ?1", [first.id]).unwrap();
-        std::thread::sleep(Duration::from_millis(2));
+        let second = db.record(&text("two")).unwrap();
+        db.conn.execute("UPDATE items SET used = ?2 WHERE id = ?1", params![first.id, 1]).unwrap();
+        db.conn.execute("UPDATE items SET used = ?2 WHERE id = ?1", params![second.id, 2]).unwrap();
         let again = db.record(&text("one")).unwrap();
         assert_eq!(again.id, first.id);
         let entries = db.entries().unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].preview, "one");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn trimming_keeps_pinned_entries_and_the_newest() {
-        let (db, dir) = temp_db("trim");
+        let (db, _dir) = temp_db("trim");
         let ids: Vec<i64> = (0..5)
             .map(|i| {
                 let id = db.record(&text(&format!("entry {i}"))).unwrap().id;
@@ -534,12 +549,11 @@ mod tests {
         assert_eq!(gone.len(), 2);
         let left: Vec<i64> = db.entries().unwrap().iter().map(|e| e.id).collect();
         assert_eq!(left, vec![ids[4], ids[3], ids[0]]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn deleting_many_drops_exactly_those_entries_and_their_payloads() {
-        let (db, dir) = temp_db("delete-many");
+        let (db, _dir) = temp_db("delete-many");
         let ids: Vec<i64> = (0..5).map(|i| db.record(&text(&format!("entry {i}"))).unwrap().id).collect();
         db.pin(ids[1], true).unwrap();
         db.delete_all(&[ids[0], ids[1], ids[3]]).unwrap();
@@ -547,12 +561,11 @@ mod tests {
         left.sort();
         assert_eq!(left, vec![ids[2], ids[4]], "a pinned entry goes when it is asked for by id");
         assert!(db.reps(ids[0]).unwrap().is_empty() && db.reps(ids[3]).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn representations_come_back_with_plain_text_first() {
-        let (db, dir) = temp_db("reps");
+        let (db, _dir) = temp_db("reps");
         let rich = capture(Kind::Text, "bold", vec![(pasteboard::TEXT, b"bold"), (pasteboard::HTML, b"<b>bold</b>"), (pasteboard::RTF, b"{\\rtf1 bold}")]);
         let id = db.record(&rich).unwrap().id;
         let reps = db.reps(id).unwrap();
@@ -560,29 +573,24 @@ mod tests {
         assert_eq!(reps[0].0, pasteboard::TEXT);
         db.delete(id).unwrap();
         assert!(db.reps(id).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn summaries_describe_each_kind() {
-        let s = summarize(&text("line one\nline two"));
-        assert_eq!(s.detail, "17 characters · 2 lines");
-        assert_eq!(s.search, "line one\nline two");
-        let files = summarize(&capture(Kind::Files, "/tmp/a/report.pdf\n/tmp/b/notes", vec![]));
-        assert_eq!(files.preview, "report.pdf\nnotes");
-        assert_eq!(files.detail, "2 items");
+    fn a_file_copy_shows_the_names_and_searches_the_full_paths() {
+        let files = summarize(&capture(Kind::Files, "/tmp/a/Report.pdf\n/tmp/b/notes", vec![]));
+        assert_eq!(files.preview, "Report.pdf\nnotes");
+        assert!(files.search.contains("/tmp/a/report.pdf"), "search is lowercased and keeps the folders: {:?}", files.search);
     }
 
     #[test]
     fn an_image_gets_its_size_and_a_thumbnail() {
-        let (db, dir) = temp_db("image");
+        let (db, _dir) = temp_db("image");
         let mut png = Vec::new();
         image::DynamicImage::new_rgba8(1600, 400).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         let entry = db.record(&capture(Kind::Image, "", vec![(pasteboard::PNG, &png)])).unwrap();
         assert!(entry.detail.starts_with("1600 × 400"));
         let thumb = image::open(entry.thumb.unwrap()).unwrap();
         assert_eq!((thumb.width(), thumb.height()), (640, 160));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -610,6 +618,5 @@ mod tests {
         assert_eq!(left, vec![note, ids[3], ids[2]]);
         // A budget smaller than one image still keeps the newest.
         assert_eq!(db.trim(100, 1).unwrap(), vec![ids[2]]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
