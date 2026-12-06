@@ -443,7 +443,7 @@ fn is_image_path(path: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn capture(kind: Kind, text: &str, reps: Vec<(&str, &[u8])>) -> Capture {
@@ -462,8 +462,16 @@ mod tests {
         capture(Kind::Text, s, vec![(pasteboard::TEXT, s.as_bytes())])
     }
 
-    /// A history folder under the temp folder, removed when the test ends, passed or failed.
-    struct TempDir(PathBuf);
+    /// A folder under the temp folder, removed when the test ends, passed or failed.
+    pub(crate) struct TempDir(PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(name: &str) -> TempDir {
+            let dir = std::env::temp_dir().join(format!("nerda-clipboard-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            TempDir(dir)
+        }
+    }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
@@ -479,9 +487,8 @@ mod tests {
     }
 
     fn temp_db(name: &str) -> (Db, TempDir) {
-        let dir = std::env::temp_dir().join(format!("nerda-clipboard-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        (Db::open(&dir).unwrap(), TempDir(dir))
+        let dir = TempDir::new(name);
+        (Db::open(&dir).unwrap(), dir)
     }
 
     #[test]
