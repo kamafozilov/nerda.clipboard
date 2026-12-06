@@ -37,6 +37,7 @@ The default suite needs none of them. Leave `NERDA_CLIPBOARD_DEBUG` unset when r
 | When the pasteboard is read, retries of a copy that arrives after the pasteboard was cleared (Chromium, ef55369), giving up on empty changes, pause, ignored apps, the app's own pastes | `watch::Watch` | `watch.rs` |
 | Which entry ↩, ⇧↩, ⌘C, ⌘1–⌘9, a double-click and the card menu paste under a search and a filter; what pin, delete, bulk delete and Clear send to the history | `ui.rs`, observed through the `Op`s it sends | `ui.rs` |
 | The shelf's keys: selection, search, filters, marking, the delete and clear questions, Escape's order, menus, closing | `ui.rs` | `ui.rs` |
+| Which keys the search field takes from the cards (⌘A, ⌘C, ⌘⌫, forward delete, ⇧ and ⌥ arrows), and that they never reach the history | `ui::for_search` | `ui.rs` |
 | Only the cards near the viewport are built, and the selected card scrolls into view | `ui.rs`, `view.rs` | `ui.rs` |
 | History on disk: a repeated copy moves to the front, trimming and the image budget keep pinned entries and the newest, deletes drop payloads and thumbnails, representations come back plain text first, image thumbnails | `store::Db` | `store.rs` |
 | Classifying copied text as a link, a colour or text; link hosts; clipping on character boundaries | `model.rs` | `model.rs` |
@@ -48,7 +49,7 @@ How the tests are built:
 - Store tests use a real SQLite history in a folder under the temp folder, removed when the test ends.
 - Shelf tests drive a headless Rune `Runtime` with keys and clicks, on their own small history (`history()` in `ui.rs`), with the shelf opened the way the app opens it (`demo` off). `Store::recording()` stands in for the history thread, so a test sees each `Op` the shelf sends.
 - `Watch` tests pass the change count, what a read found and the time; there is no real pasteboard or clock.
-- No test reads this Mac's pasteboard, settings or history. The shelf tests call the real `open`, which asks AppKit for the screen under the pointer; off the main thread, as tests run, that returns nothing and the placement is skipped.
+- No test reads this Mac's pasteboard, settings or history. A headless `Runtime` never writes the pasteboard either; a test that checks what the search field copies reads Rune's in-memory clipboard (`rune::clipboard::memory()`). The shelf tests call the real `open`, which asks AppKit for the screen under the pointer; off the main thread, as tests run, that returns nothing and the placement is skipped.
 - Not covered by the default suite: which representation `pasteboard::read` keeps (files, then text, then text from RTF, then PNG or TIFF) and its size caps (`MAX_*_BYTES`). Both read AppKit data; manual check 1 covers the first.
 
 ## Manual checks
@@ -67,7 +68,7 @@ NERDA_CLIPBOARD_DIR="$(mktemp -d)" NERDA_CLIPBOARD_DEBUG=1 cargo run --release -
 4. **The app's own pastes are not recorded again.** Paste an older entry with ↩. It moves to the front, and the debug log shows no "recorded change" line after the paste.
 5. **Paste reaches the app behind.** With Accessibility allowed, ↩ pastes into the app that was in front. Without it, the shelf shows the Accessibility notice and the entry is on the clipboard for ⌘V.
 6. **Pause.** Choose Pause Recording in the menu bar, copy something, resume, copy something else. Only the second copy appears.
-7. **The shelf.** ⇧⌘V opens it on the display under the pointer, above the Dock; clicking another app closes it; the search caret blinks.
+7. **The shelf.** ⇧⌘V opens it on the display under the pointer, above the Dock; clicking another app closes it; the search caret blinks. Type a search, press ⌘A and ⌘C: the search text shows selected, and it appears as a new entry the next time the shelf opens.
 8. **Release signing.** After `scripts/release.sh`, install the disk image over the previous version: Accessibility is still allowed.
 
 ## Rules
