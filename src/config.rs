@@ -17,6 +17,8 @@ pub struct Config {
     pub ignored_apps: Vec<String>,
     /// "glass" (Liquid Glass on macOS 26 and later) or "popover" (frosted vibrancy).
     pub material: String,
+    /// Whether the icon shows in the menu bar. Hidden, the shelf's ⋯ menu shows it again.
+    pub show_menu_bar_icon: bool,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
                 "com.bitwarden.desktop".to_owned(),
             ],
             material: "glass".to_owned(),
+            show_menu_bar_icon: true,
         }
     }
 }
@@ -63,6 +66,19 @@ pub fn load(dir: &Path) -> Config {
     }
 }
 
+/// Changes settings in `dir/config.json` while the app runs. The rest stay as the file has them
+/// now, since it may have been edited after launch. A file that doesn't parse is left alone.
+pub fn update(dir: &Path, change: impl FnOnce(&mut Config)) -> Result<(), String> {
+    let path = dir.join("config.json");
+    let mut config = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is not valid, so it was left as it is: {e}", path.display()))?,
+        Err(_) => Config::default(),
+    };
+    change(&mut config);
+    save(dir, &config);
+    Ok(())
+}
+
 /// Writes `dir/config.json`.
 fn save(dir: &Path, config: &Config) {
     if std::fs::create_dir_all(dir).is_ok()
@@ -76,6 +92,7 @@ fn save(dir: &Path, config: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::tests::TempDir;
 
     #[test]
     fn missing_fields_take_their_defaults() {
@@ -84,6 +101,7 @@ mod tests {
         assert_eq!(config.max_items, 200);
         assert_eq!(config.max_image_mb, 256);
         assert_eq!(config.material, "glass");
+        assert!(config.show_menu_bar_icon);
     }
 
     #[test]
@@ -91,5 +109,31 @@ mod tests {
         // `menu_bar_icon` was a setting until the icon became fixed.
         let config: Config = serde_json::from_str(r#"{"shortcut": "alt+space", "menu_bar_icon": "scissors"}"#).unwrap();
         assert_eq!(config.shortcut, "alt+space");
+    }
+
+    #[test]
+    fn hiding_the_menu_bar_icon_keeps_the_settings_edited_since_launch() {
+        let dir = TempDir::new("config-update");
+        std::fs::create_dir_all(&*dir).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"shortcut": "alt+space", "ignored_apps": ["com.example.vault"]}"#).unwrap();
+
+        update(&dir, |config| config.show_menu_bar_icon = false).unwrap();
+
+        let config = load(&dir);
+        assert!(!config.show_menu_bar_icon);
+        assert_eq!(config.shortcut, "alt+space");
+        assert_eq!(config.ignored_apps, vec!["com.example.vault".to_owned()]);
+    }
+
+    #[test]
+    fn hiding_the_menu_bar_icon_leaves_a_settings_file_that_does_not_parse_as_it_is() {
+        let dir = TempDir::new("config-broken");
+        std::fs::create_dir_all(&*dir).unwrap();
+        let broken = r#"{"ignored_apps": ["com.example.vault"],"#;
+        std::fs::write(dir.join("config.json"), broken).unwrap();
+
+        assert!(update(&dir, |config| config.show_menu_bar_icon = false).is_err());
+
+        assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), broken);
     }
 }

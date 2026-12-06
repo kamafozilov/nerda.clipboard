@@ -48,7 +48,7 @@ Nerda Clipboard remembers what you copy: text, links, images, files and colours.
 2. Open it from Applications. The first time, macOS says it can't check the app: open System Settings › Privacy & Security, scroll down and click **Open Anyway**. This is asked once.
 3. Press ⇧⌘V. The first paste asks for **Accessibility** access, which is how the app presses ⌘V for you. Until you allow it, the entry is put on the clipboard and you press ⌘V yourself.
 
-The app lives in the menu bar, with Pause Recording, Clear History, Show Data Folder and Quit. Every release is signed with the same certificate, so macOS keeps the Accessibility permission across updates.
+The app lives in the menu bar, with Pause Recording, Clear History, Show Data Folder and Quit. If you only use the shortcut, Hide Menu Bar Icon takes the icon away, and Show Menu Bar Icon in the shelf's ⋯ menu brings it back. Every release is signed with the same certificate, so macOS keeps the Accessibility permission across updates.
 
 ## What it keeps
 
@@ -86,7 +86,7 @@ Never recorded: copies that password managers mark as private (the [nspasteboard
 | ⇥ / ⇧⇥ | Switch filter: All, Text, Links, Images, Files, Pinned |
 | esc | Cancel a question, then deselect, then clear the search, then close |
 
-A click selects a card and a double click pastes it. A right-click opens the card's menu. The ⋯ button beside the filters holds Select All, Delete and Clear Unpinned History.
+A click selects a card and a double click pastes it. A right-click opens the card's menu. The ⋯ button beside the filters holds Select All, Delete, Clear Unpinned History, and Show or Hide Menu Bar Icon.
 
 The search field works as any text field. While text in it is selected, ⌘C copies that text and ⌘⌫ deletes it. ⇧ and ⌥ with the arrows select and move through the text. Forward delete (fn⌫) deletes the letter after the caret, and at the end of the text it deletes the card. Moving to a card, with an arrow or a click, gives these keys back to the cards. Holding ⌘⌫ or fn⌫ deletes cards on the first press only, so a held key that has emptied the search never runs on into the history.
 
@@ -100,7 +100,8 @@ The search field works as any text field. While text in it is selected, ⌘C cop
   "max_items": 200,
   "max_image_mb": 256,
   "ignored_apps": ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop"],
-  "material": "glass"
+  "material": "glass",
+  "show_menu_bar_icon": true
 }
 ```
 
@@ -109,6 +110,10 @@ data; past either, the oldest unpinned entries go. Pinned entries always stay.
 
 `material` is `glass` (Liquid Glass on macOS 26 and later) or `popover` (frosted vibrancy).
 The history lives beside it in `history.db`, with thumbnails in `thumbs/`.
+
+`show_menu_bar_icon` is whether the icon shows in the menu bar. It is the one setting the app
+writes while it runs: Hide Menu Bar Icon and the shelf's ⋯ menu change it, and the other
+settings keep their values.
 
 ## Build it yourself
 

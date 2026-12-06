@@ -42,6 +42,7 @@ The default suite needs none of them. Leave `NERDA_CLIPBOARD_DEBUG` unset when r
 | History on disk: a repeated copy moves to the front, trimming and the image budget keep pinned entries and the newest, deletes drop payloads and thumbnails, representations come back plain text first, image thumbnails | `store::Db` | `store.rs` |
 | Classifying copied text as a link, a colour or text; link hosts; clipping on character boundaries | `model.rs` | `model.rs` |
 | Settings files with missing or removed fields still load | `config.rs` | `config.rs` |
+| The ⋯ menu shows a hidden menu bar icon again; saving that choice keeps the other settings' values and leaves a settings file that does not parse alone | `ui::set_menu_bar_icon`, `config::update` | `ui.rs`, `config.rs` |
 | The allocator that returns large blocks keeps contents across grow and shrink | `alloc.rs` | `alloc.rs` |
 
 How the tests are built:
@@ -68,8 +69,9 @@ NERDA_CLIPBOARD_DIR="$(mktemp -d)" NERDA_CLIPBOARD_DEBUG=1 cargo run --release -
 4. **The app's own pastes are not recorded again.** Paste an older entry with ↩. It moves to the front, and the debug log shows no "recorded change" line after the paste.
 5. **Paste reaches the app behind.** With Accessibility allowed, ↩ pastes into the app that was in front. Without it, the shelf shows the Accessibility notice and the entry is on the clipboard for ⌘V.
 6. **Pause.** Choose Pause Recording in the menu bar, copy something, resume, copy something else. Only the second copy appears.
-7. **The shelf.** ⇧⌘V opens it on the display under the pointer, above the Dock; clicking another app closes it; the search caret blinks. Type a search, press ⌘A and ⌘C: the search text shows selected, and it appears as a new entry the next time the shelf opens.
-8. **Release signing.** After `scripts/release.sh`, install the disk image over the previous version: Accessibility is still allowed.
+7. **Hiding the menu bar icon.** Choose Hide Menu Bar Icon in the menu bar: the icon goes, and `config.json` says `"show_menu_bar_icon": false`. Quit and run again: the icon stays hidden. Open the shelf and choose Show Menu Bar Icon in its ⋯ menu: the icon comes back, and the file says `true`.
+8. **The shelf.** ⇧⌘V opens it on the display under the pointer, above the Dock; clicking another app closes it; the search caret blinks. Type a search, press ⌘A and ⌘C: the search text shows selected, and it appears as a new entry the next time the shelf opens.
+9. **Release signing.** After `scripts/release.sh`, install the disk image over the previous version: Accessibility is still allowed.
 
 ## Rules
 

@@ -11,6 +11,7 @@ use rune::{AppHandle, DisplayTarget, Image, ImageCache, Key, KeyEvent, Mods, Ove
 use crate::config::Config;
 use crate::model::{Entry, Filter, unix_now};
 use crate::pasteboard;
+use crate::status_item;
 use crate::store::{Event, Op, Store};
 
 /// The panel's height, and the window's: the panel plus room for its shadow and the margin
@@ -99,6 +100,8 @@ pub struct Ui {
     pub step: usize,
     pub notice: Option<String>,
     pub paused: bool,
+    /// Whether the icon shows in the menu bar; the ⋯ menu offers the other.
+    pub menu_bar_icon: bool,
     /// The search caret's blink: whether it shows, and when it next flips.
     pub caret_on: bool,
     pub blink_due: f64,
@@ -129,6 +132,7 @@ impl Ui {
             step: 0,
             notice: None,
             paused: false,
+            menu_bar_icon: config.show_menu_bar_icon,
             caret_on: true,
             blink_due: 0.0,
         }
@@ -562,7 +566,8 @@ fn item(id: &str, title: impl Into<String>, symbol: &str, keys: &str) -> PopupIt
     }
 }
 
-/// The ⋯ button's menu: the actions that act on many entries at once.
+/// The ⋯ button's menu: the actions that act on many entries at once, and the menu bar icon,
+/// which is how a hidden icon comes back.
 pub fn more_menu(s: &Ui) -> PopupMenu {
     let listed = s.listed().len();
     let chosen = s.chosen().len();
@@ -572,6 +577,8 @@ pub fn more_menu(s: &Ui) -> PopupMenu {
         .item(item("delete", delete, "trash", "cmd+backspace").enabled(chosen > 0))
         .separator()
         .item(item("clear", "Clear Unpinned History…", "xmark.bin", "").enabled(s.entries.iter().any(|e| !e.pinned)))
+        .separator()
+        .item(item("menu-bar-icon", if s.menu_bar_icon { "Hide Menu Bar Icon" } else { "Show Menu Bar Icon" }, "menubar.rectangle", ""))
 }
 
 /// A card's own menu, on a right-click: what the keys do to it, or to all the marked cards
@@ -624,6 +631,7 @@ pub fn on_menu_pick(s: &mut Ui, picked: Option<&str>, tx: &mut Tx) {
         Some("paste-plain") => activate(s, s.selected, true, true, tx),
         Some("copy") => activate(s, s.selected, false, false, tx),
         Some("pin") => pin_chosen(s),
+        Some("menu-bar-icon") => set_menu_bar_icon(s, !s.menu_bar_icon),
         _ => {}
     }
 }
@@ -638,6 +646,12 @@ pub fn set_filter(s: &mut Ui, filter: Filter, tx: &mut Tx) {
 pub fn set_paused(s: &mut Ui, paused: bool) {
     s.paused = paused;
     s.send(Op::Pause(paused));
+}
+
+/// Shows or hides the menu bar icon, from its own menu or the shelf's ⋯ menu.
+pub fn set_menu_bar_icon(s: &mut Ui, shown: bool) {
+    s.menu_bar_icon = shown;
+    status_item::set_visible(shown);
 }
 
 pub fn clear_history(s: &mut Ui) {
@@ -1156,6 +1170,19 @@ mod tests {
         rt.resolve_popup(Some("select-all")).unwrap();
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.marked.len(), rt.state.entries.len());
+    }
+
+    #[test]
+    fn the_more_menu_brings_back_a_menu_bar_icon_hidden_from_its_own_menu() {
+        let mut rt = runtime();
+        rt.update(|s, _| set_menu_bar_icon(s, false));
+        rt.update(open_more_menu);
+        rt.frame(1.0 / 60.0);
+        let menu = rt.popup_menu().expect("a menu opened").clone();
+        assert!(menu_ids(&menu).contains(&"menu-bar-icon"));
+        rt.resolve_popup(Some("menu-bar-icon")).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.menu_bar_icon);
     }
 
     #[test]

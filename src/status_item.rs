@@ -1,6 +1,6 @@
 //! The menu bar icon and its menu. Rune has no macOS status item yet, so this is AppKit.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use block2::RcBlock;
 use std::path::PathBuf;
@@ -10,12 +10,12 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Prot
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags, NSImage, NSLineCapStyle,
-    NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSWorkspace,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSError, NSPoint, NSRect, NSSize, NSString, NSURL};
 use rune::AppHandle;
 
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::ui::{self, Ui};
 
 const TAG_PAUSE: isize = 1;
@@ -61,6 +61,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(hideIcon:))]
+        fn hide_icon(&self, _sender: Option<&AnyObject>) {
+            self.ivars().app.update(|s, _| ui::set_menu_bar_icon(s, false));
+        }
+
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             open_path(&self.ivars().data_dir.join("config.json"));
@@ -95,6 +100,23 @@ define_class!(
         }
     }
 );
+
+thread_local! {
+    /// The menu bar icon, and the data folder its setting is saved in, once installed.
+    static INSTALLED: RefCell<Option<(Retained<NSStatusItem>, PathBuf)>> = const { RefCell::new(None) };
+}
+
+/// Shows or hides the menu bar icon and saves the choice in the settings file. Does nothing
+/// before the icon is installed, as in a headless render or a test.
+pub fn set_visible(visible: bool) {
+    INSTALLED.with_borrow(|installed| {
+        let Some((status, data_dir)) = installed else { return };
+        status.setVisible(visible);
+        if let Err(reason) = config::update(data_dir, |config| config.show_menu_bar_icon = visible) {
+            eprintln!("nerda-clipboard: {reason}");
+        }
+    });
+}
 
 fn open_path(path: &std::path::Path) {
     let path = NSString::from_str(&path.to_string_lossy());
@@ -152,14 +174,17 @@ fn key_equivalent(chord: &str) -> Option<(String, NSEventModifierFlags)> {
     key.map(|key| (key, flags))
 }
 
-/// Adds the menu bar icon. Call once, on the main thread, after the app has started.
+/// Adds the menu bar icon, shown or hidden as the settings say: AppKit remembers a hidden icon
+/// too, and the settings file wins. Call once, on the main thread, after the app has started.
 pub fn install(app: AppHandle<Ui>, data_dir: PathBuf, config: Config) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0);
     if let Some(button) = status.button(mtm) {
         button.setImage(Some(&menu_bar_image()));
     }
+    status.setVisible(config.show_menu_bar_icon);
     let shortcut = config.shortcut;
+    let settings_dir = data_dir.clone();
 
     let target = Target::alloc(mtm).set_ivars(Ivars { app, data_dir, paused: Cell::new(false) });
     // SAFETY: NSObject's `init` on a freshly allocated subclass instance.
@@ -204,6 +229,10 @@ pub fn install(app: AppHandle<Ui>, data_dir: PathBuf, config: Config) {
     }
     menu.addItem(&login);
 
+    let hide = item("Hide Menu Bar Icon", sel!(hideIcon:));
+    hide.setToolTip(Some(&NSString::from_str("Show it again from the ⋯ menu on the shelf")));
+    menu.addItem(&hide);
+
     menu.addItem(&item("Open Settings File", sel!(openSettings:)));
     menu.addItem(&item("Show Data Folder", sel!(showData:)));
 
@@ -216,7 +245,8 @@ pub fn install(app: AppHandle<Ui>, data_dir: PathBuf, config: Config) {
     status.setMenu(Some(&menu));
 
     // The icon lives as long as the app: AppKit holds none of these strongly.
-    std::mem::forget((status, menu, target));
+    INSTALLED.set(Some((status, settings_dir)));
+    std::mem::forget((menu, target));
 }
 
 /// Launch at login through `SMAppService.mainApp` (macOS 13 and later).
