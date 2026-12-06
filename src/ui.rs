@@ -221,7 +221,16 @@ impl Ui {
         mounted(self.step as f32 * span + STRIP_PAD, self.viewport()[1] + span, count)
     }
 
+    /// Collapses a selection in the search text to its caret, once the keys act on the cards
+    /// again: ⌘C and ⌘⌫ then reach the chosen cards, not the text.
+    fn leave_search_text(&mut self) {
+        if self.query.anchor != self.query.focus {
+            self.query.set_caret(self.query.focus);
+        }
+    }
+
     fn select(&mut self, position: usize, tx: &mut Tx) {
+        self.leave_search_text();
         let count = self.listed().len();
         if count == 0 {
             self.selected = 0;
@@ -450,10 +459,33 @@ pub fn select_all(s: &mut Ui) {
     let listed = s.listed();
     s.confirm = None;
     s.marked = if listed.len() > 1 { listed.iter().map(|&i| s.entries[i].id).collect() } else { HashSet::new() };
+    if !s.marked.is_empty() {
+        s.leave_search_text();
+    }
 }
 
-/// ⌘⌫: one chosen entry goes at once; several wait for ↩ in the footer.
+/// Whether a key belongs to the search field rather than the cards: an editing key goes to the
+/// field while there is text for it to act on, so the search selects, copies and deletes as any
+/// text field does, and the shelf keeps its shortcuts for the rest.
+pub fn for_search(query: &TextEdit, ev: &KeyEvent) -> bool {
+    let (from, to) = query.range();
+    let selection = from != to;
+    match &ev.key {
+        Key::Command('a') => to - from < query.text.len(),
+        Key::Command('c') => selection,
+        Key::Backspace if ev.mods.cmd => selection,
+        Key::Delete => selection || to < query.text.len(),
+        Key::Left | Key::Right | Key::Home | Key::End => ev.mods.shift || ev.mods.alt,
+        _ => false,
+    }
+}
+
+/// ⌘⌫: one chosen entry goes at once; several wait for ↩ in the footer. A held key's repeats
+/// delete nothing, so one that has just emptied the search never runs on into the cards.
 pub fn request_delete(s: &mut Ui, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
     match s.chosen().len() {
         0 => {}
         1 => confirm(s, tx),
@@ -616,7 +648,8 @@ pub fn clear_history(s: &mut Ui) {
 /// selected one. Anything not taken types into the search.
 pub fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.hold_caret(tx);
-    // While the footer asks, ↩ answers yes and esc no; any other key drops the question.
+    // While the footer asks, ↩ answers yes and esc no; any other key drops the question, but
+    // not the repeats of the key that asked it.
     if s.confirm.is_some() {
         match ev.key {
             Key::Enter => {
@@ -627,8 +660,12 @@ pub fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 cancel(s);
                 return true;
             }
+            _ if tx.key_repeat() => return true,
             _ => s.confirm = None,
         }
+    }
+    if for_search(&s.query, ev) {
+        return false;
     }
     let count = s.listed().len();
     let last = count.saturating_sub(1);
@@ -657,7 +694,7 @@ pub fn on_key(s: &mut Ui, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Backspace if ev.mods.cmd => request_delete(s, tx),
         Key::Delete => request_delete(s, tx),
-        // The shelf's list, not the search field, is what ⌘A selects.
+        // With the search empty or already selected, ⌘A selects the cards.
         Key::Command('a') => select_all(s),
         Key::Command('c') => activate(s, s.selected, false, false, tx),
         Key::Command('p') => pin_chosen(s),
@@ -906,9 +943,139 @@ mod tests {
     }
 
     #[test]
+    fn cmd_a_selects_the_search_text_even_when_nothing_matches() {
+        let mut rt = runtime();
+        search(&mut rt, "dsadasdsa");
+        key(&mut rt, Key::Command('a'), CMD);
+        search(&mut rt, "x");
+        assert_eq!(rt.state.query.text, "x", "typing replaces the selected search");
+    }
+
+    #[test]
+    fn a_second_cmd_a_marks_every_card_the_search_lists_for_a_bulk_delete() {
+        let (mut rt, ops) = recording();
+        search(&mut rt, "rune");
+        key(&mut rt, Key::Command('a'), CMD);
+        assert!(rt.state.marked.is_empty(), "the first ⌘A selects the search text");
+        key(&mut rt, Key::Command('a'), CMD);
+        assert_eq!(rt.state.chosen(), vec![1, 2, 7, 9]);
+        key(&mut rt, Key::Backspace, CMD);
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(sent(&ops), vec![Op::Delete(vec![1, 2, 7, 9])]);
+        assert_eq!(rt.state.query.text, "rune", "the search is kept");
+    }
+
+    #[test]
+    fn cmd_c_copies_the_selected_search_text_and_pastes_no_entry() {
+        let (mut rt, ops) = recording();
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        search(&mut rt, "rune");
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Command('c'), CMD);
+        assert_eq!(clipboard.text().map(|text| text.as_str().to_owned()), Some("rune".to_owned()));
+        assert!(sent(&ops).is_empty());
+        assert_eq!(rt.state.phase, Phase::Shown);
+    }
+
+    #[test]
+    fn keys_that_edit_the_search_text_never_reach_the_history() {
+        let alt = Mods { alt: true, ..Mods::default() };
+        let shift_cmd = Mods { cmd: true, shift: true, ..Mods::default() };
+        let cases: [(&str, Vec<(Key, Mods)>, &str); 5] = [
+            ("⇧← twice selects the last two letters", vec![(Key::Left, SHIFT), (Key::Left, SHIFT)], "ruX"),
+            ("⌥← moves to the start of the word", vec![(Key::Left, alt)], "Xrune"),
+            ("⇧⌘← selects to the start", vec![(Key::Left, shift_cmd)], "X"),
+            ("⌘⌫ deletes the selected text", vec![(Key::Command('a'), CMD), (Key::Backspace, CMD)], "X"),
+            ("forward delete before the end deletes a letter", vec![(Key::Left, alt), (Key::Delete, Mods::default())], "Xune"),
+        ];
+        for (how, keys, expected) in cases {
+            let (mut rt, ops) = recording();
+            search(&mut rt, "rune");
+            for (pressed, mods) in keys {
+                key(&mut rt, pressed, mods);
+            }
+            search(&mut rt, "X");
+            assert_eq!(rt.state.query.text, expected, "{how}");
+            assert!(sent(&ops).is_empty(), "{how}: nothing reached the history");
+            assert_eq!(rt.state.entries.len(), history().len(), "{how}: no card went");
+        }
+    }
+
+    fn hold(rt: &mut Runtime<Ui>, pressed: Key, mods: Mods, repeats: usize) {
+        key(rt, pressed.clone(), mods);
+        for _ in 0..repeats {
+            rt.repeat_key(KeyEvent { key: pressed.clone(), mods });
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn holding_a_delete_key_after_it_emptied_the_search_never_deletes_a_card() {
+        let alt = Mods { alt: true, ..Mods::default() };
+        let cases: [(&str, (Key, Mods), (Key, Mods)); 2] = [
+            ("⌘⌫ on the selected search", (Key::Command('a'), CMD), (Key::Backspace, CMD)),
+            ("fn⌫ from the start of the search", (Key::Left, alt), (Key::Delete, Mods::default())),
+        ];
+        for (how, (before, before_mods), (held, held_mods)) in cases {
+            let (mut rt, ops) = recording();
+            search(&mut rt, "rune");
+            key(&mut rt, before, before_mods);
+            hold(&mut rt, held, held_mods, 8);
+            assert_eq!(rt.state.query.text, "", "{how}");
+            assert!(sent(&ops).is_empty(), "{how}: nothing reached the history");
+            assert_eq!(rt.state.entries.len(), history().len(), "{how}: no card went");
+        }
+    }
+
+    #[test]
+    fn holding_cmd_backspace_keeps_the_bulk_delete_question() {
+        let (mut rt, ops) = recording();
+        key(&mut rt, Key::Command('a'), CMD);
+        hold(&mut rt, Key::Backspace, CMD, 4);
+        assert_eq!(rt.state.confirm, Some(Confirm::Delete));
+        assert!(sent(&ops).is_empty());
+    }
+
+    #[test]
+    fn selecting_search_text_leaves_the_selected_card_to_paste() {
+        let (mut rt, ops) = recording();
+        search(&mut rt, "rune");
+        key(&mut rt, Key::Right, Mods::default());
+        key(&mut rt, Key::Left, SHIFT);
+        key(&mut rt, Key::Command('a'), CMD);
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(sent(&ops), vec![Op::Paste { id: 2, plain: false, keystroke: true }]);
+    }
+
+    #[test]
+    fn moving_to_a_card_after_selecting_search_text_gives_cmd_c_back_to_the_cards() {
+        let copy = |id| Op::Paste { id, plain: false, keystroke: false };
+        let cases: [(&str, Box<dyn Fn(&mut Runtime<Ui>)>, Op); 3] = [
+            ("→", Box::new(|rt| key(rt, Key::Right, Mods::default())), copy(2)),
+            ("a click", Box::new(|rt| click(rt, 7, Mods::default())), copy(7)),
+            ("a right-click", Box::new(|rt| {
+                rt.update(|s, tx| open_card_menu(s, 9, (10.0, 10.0), tx));
+                rt.frame(1.0 / 60.0);
+                rt.resolve_popup(None).unwrap();
+                rt.frame(1.0 / 60.0);
+            }), copy(9)),
+        ];
+        for (how, act, expected) in cases {
+            let (mut rt, ops) = recording();
+            search(&mut rt, "rune");
+            key(&mut rt, Key::Command('a'), CMD);
+            act(&mut rt);
+            key(&mut rt, Key::Command('c'), CMD);
+            assert_eq!(sent(&ops), vec![expected], "{how}");
+        }
+    }
+
+    #[test]
     fn escape_drops_the_question_then_the_marks_then_the_search() {
         let mut rt = runtime();
         key(&mut rt, Key::Text("a".into()), Mods::default());
+        key(&mut rt, Key::Command('a'), CMD);
         key(&mut rt, Key::Command('a'), CMD);
         key(&mut rt, Key::Delete, Mods::default());
         let before = rt.state.entries.len();

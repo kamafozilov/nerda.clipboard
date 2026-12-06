@@ -79,7 +79,7 @@ Never recorded: copies that password managers mark as private (the [nspasteboard
 | ⇧↩ | Paste it as plain text |
 | ⌘1 … ⌘9 | Paste the first nine entries directly |
 | ⌘C | Copy the entry without pasting |
-| ⌘A | Select every card the filter and search show |
+| ⌘A | Select the search text; again, or with no search, select every card the filter and search show |
 | ⌘-click, ⇧-click | Add a card to the selection or take it out, select a range |
 | ⌘P | Pin or unpin the selection (pinned entries are never trimmed) |
 | ⌘⌫ | Delete the selection; more than one entry asks first, ↩ deletes |
@@ -87,6 +87,8 @@ Never recorded: copies that password managers mark as private (the [nspasteboard
 | esc | Cancel a question, then deselect, then clear the search, then close |
 
 A click selects a card and a double click pastes it. A right-click opens the card's menu. The ⋯ button beside the filters holds Select All, Delete and Clear Unpinned History.
+
+The search field works as any text field. While text in it is selected, ⌘C copies that text and ⌘⌫ deletes it. ⇧ and ⌥ with the arrows select and move through the text. Forward delete (fn⌫) deletes the letter after the caret, and at the end of the text it deletes the card. Moving to a card, with an arrow or a click, gives these keys back to the cards. Holding ⌘⌫ or fn⌫ deletes cards on the first press only, so a held key that has emptied the search never runs on into the history.
 
 ## Settings
 
